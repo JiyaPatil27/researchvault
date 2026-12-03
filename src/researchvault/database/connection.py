@@ -3,14 +3,17 @@ import sqlite3
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3] #access 3rd parent directory (src)
+PARENT_DIRECTORY = Path(__file__).resolve().parents[0]
 
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "research_vault.db"
+SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 def get_connection(
         db_path : str | Path = DEFAULT_DB_PATH
 ) ->sqlite3.Connection:
     
     path = Path(db_path)
+    #mkdir() creates the directory, not the database file. SQLite creates the database file when sqlite3.connect(path) runs if it doesn't already exist.
     path.parent.mkdir(parents = True, exist_ok= True)
 
     connection = sqlite3.connect(path)
@@ -24,39 +27,16 @@ def get_connection(
     return connection
 
 def initialize_database(
-        db_path : str | Path = DEFAULT_DB_PATH
+        db_path : str | Path = DEFAULT_DB_PATH,
+        schema_path : str | Path = SCHEMA_PATH
 ) -> None:
     connection = get_connection(db_path)
 
+    with open(schema_path, "r", encoding="utf-8") as file:
+        schema_sql = file.read()
+
     try:
-        connection.executescript(
-        '''
-        CREATE TABLE IF NOT EXISTS documents(
-        id INTEGER PRIMARY KEY
-        filename TEXT NOT NULL
-        active_version_id TEXT NOT NULL
-        created_at TEXT NOT NULL
-        updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS document_versions(
-        id INTEGER PRIMARY KEY
-        document_id INTEGER NOT NULL UNIQUE
-        file_path TEXT NOT NULL
-        content_hash TEXT NOT NULL UNIQUE
-        status TEXT NOT NULL
-        processing_stage TEXT 
-        error_message TEXT
-        created_at TEXT NOT NULL
-        updated_at TEXT NOT NULL
-
-        FOREIGN KEY (document_id)
-        REFRENCES documents(id)
-        ON DELETE RESTRICT 
-
-        );
-        '''
-        )
+        connection.executescript(schema_sql)
     finally:    
         connection.close()
 
