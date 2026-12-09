@@ -103,3 +103,7 @@ CREATE INDEX IF NOT EXISTS idx_documents_active_version_id
 
 CREATE INDEX IF NOT EXISTS idx_document_contents_status
     ON document_contents(status);
+
+--Notes :
+-- The important question is: what happens when the identity of a record depends on more than one column? :
+--      That's where composite keys become useful : A composite key is a key made up of two or more columns that collectively identify a row.
