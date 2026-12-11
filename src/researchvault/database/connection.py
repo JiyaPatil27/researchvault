@@ -1,3 +1,4 @@
+#A connection represents an active interaction between your Python application and a SQLite database.
 import sqlite3
 
 from pathlib import Path

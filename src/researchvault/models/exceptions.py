@@ -27,4 +27,20 @@ class DocumentVersionNotFoundError(ResearchVaultError):
         super().__init__(f"Document version not found : {version}")
 
 
+class VersionActivationError(Exception):
+    """Base exception for version activation failures."""
+
+
+class VersionNotReadyError(VersionActivationError):
+    """Raised when the target version's content is not ready."""
+
+
+class VersionAlreadySupersededError(VersionActivationError):
+    """Raised when attempting to activate a superseded version."""
+
+
+class VersionOwnershipError(VersionActivationError):
+    """Raised when a version does not belong to the specified document."""
+
+
 
