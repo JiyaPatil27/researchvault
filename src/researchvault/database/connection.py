@@ -1,6 +1,8 @@
 #A connection represents an active interaction between your Python application and a SQLite database.
 import sqlite3
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3] #access 3rd parent directory (src)
@@ -26,6 +28,29 @@ def get_connection(
     #enables foreign-key enforcment for this connection
 
     return connection
+
+@contextmanager
+def connection_scope(
+        db_path : str | Path,
+        connection : sqlite3.Connection | None = None
+) -> Iterator[sqlite3.Connection]:
+    """Yield a connection for a repository operation.
+
+    - No connection supplied: open one, commit on success, roll back on
+      exception, and always close it.
+    - Connection supplied: yield it untouched. The caller owns the connection
+      and its transaction, so we never commit, roll back or close it.
+    """
+    if connection is not None:
+        yield connection
+        return
+
+    owned = get_connection(db_path)
+    try:
+        with owned:
+            yield owned
+    finally:
+        owned.close()
 
 def initialize_database(
         db_path : str | Path = DEFAULT_DB_PATH,
