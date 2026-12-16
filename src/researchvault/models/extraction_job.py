@@ -1,3 +1,5 @@
+# https://chatgpt.com/s/t_6b2178033e788191828430ae16851510
+
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib

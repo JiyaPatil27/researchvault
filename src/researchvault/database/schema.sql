@@ -107,3 +107,120 @@ CREATE INDEX IF NOT EXISTS idx_document_contents_status
 --Notes :
 -- The important question is: what happens when the identity of a record depends on more than one column? :
 --      That's where composite keys become useful : A composite key is a key made up of two or more columns that collectively identify a row.
+
+-- Extraction persistence
+-- One row per unique combination of content, extractor and configuration.
+
+CREATE TABLE IF NOT EXISTS extraction_jobs (
+    id TEXT PRIMARY KEY,
+
+    content_id TEXT NOT NULL,
+
+    extractor_name TEXT NOT NULL
+        CHECK (length(trim(extractor_name)) > 0),
+
+    extractor_version TEXT NOT NULL
+        CHECK (length(trim(extractor_version)) > 0),
+
+    config_json TEXT NOT NULL
+        CHECK (json_valid(config_json) AND json_type(config_json) = 'object'),
+
+    config_hash TEXT NOT NULL
+        CHECK (
+            length(config_hash) = 64
+            AND config_hash NOT GLOB '*[^0-9a-f]*'
+        ),
+
+    status TEXT NOT NULL
+        CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+
+    total_pages INTEGER
+        CHECK (total_pages IS NULL OR total_pages >= 0),
+
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+
+    UNIQUE (
+        content_id,
+        extractor_name,
+        extractor_version,
+        config_hash
+    ),
+
+    FOREIGN KEY (content_id)
+        REFERENCES document_contents(id)
+        ON DELETE RESTRICT
+);
+
+
+-- One row per page within an extraction job.
+
+CREATE TABLE IF NOT EXISTS page_extractions (
+    id TEXT PRIMARY KEY,
+
+    job_id TEXT NOT NULL,
+
+    page_number INTEGER NOT NULL
+        CHECK (page_number >= 1),
+
+    status TEXT NOT NULL
+        CHECK (
+            status IN (
+                'pending',
+                'processing',
+                'succeeded',
+                'retryable_failure',
+                'permanent_failure',
+                'needs_ocr'
+            )
+        ),
+
+    text TEXT,
+    method TEXT
+        CHECK (method IS NULL OR length(trim(method)) > 0),
+
+    error_type TEXT,
+    error_message TEXT,
+
+    attempt_count INTEGER NOT NULL DEFAULT 0
+        CHECK (attempt_count >= 0),
+
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+
+    UNIQUE (job_id, page_number),
+
+    CHECK (
+        (
+            status IN ('retryable_failure', 'permanent_failure')
+            AND error_type IS NOT NULL
+            AND length(trim(error_type)) > 0
+            AND error_message IS NOT NULL
+            AND length(trim(error_message)) > 0
+        )
+        OR
+        (
+            status NOT IN ('retryable_failure', 'permanent_failure')
+            AND error_type IS NULL
+            AND error_message IS NULL
+        )
+    ),
+
+    FOREIGN KEY (job_id)
+        REFERENCES extraction_jobs(id)
+        ON DELETE CASCADE
+);
+
+
+CREATE INDEX IF NOT EXISTS idx_extraction_jobs_content_id
+    ON extraction_jobs(content_id);
+
+CREATE INDEX IF NOT EXISTS idx_extraction_jobs_status
+    ON extraction_jobs(status);
+
+CREATE INDEX IF NOT EXISTS idx_page_extractions_job_id
+    ON page_extractions(job_id);
+
+CREATE INDEX IF NOT EXISTS idx_page_extractions_status
+    ON page_extractions(status);
+
