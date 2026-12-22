@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS extraction_jobs (
 
     config_json TEXT NOT NULL
         CHECK (json_valid(config_json) AND json_type(config_json) = 'object'),
+        --ensure configuration is valid JSON representing an object
 
     config_hash TEXT NOT NULL
         CHECK (
@@ -187,6 +188,7 @@ CREATE TABLE IF NOT EXISTS page_extractions (
 
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    processing_started_at TEXT,
 
     UNIQUE (job_id, page_number),
 

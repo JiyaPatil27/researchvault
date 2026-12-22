@@ -24,8 +24,10 @@ class PageExtraction:
     error_type: str | None = None
     error_message: str | None = None
     attempt_count: int = 0
+    processing_started_at: datetime | None = None
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
+    
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, uuid.UUID):
@@ -69,3 +71,23 @@ class PageExtraction:
                 raise ValueError("Failure status requires a non-empty error message")
         elif self.error_type is not None or self.error_message is not None:
             raise ValueError("Error details are only allowed for failure statuses")
+        
+        if self.processing_started_at is not None:
+            if not is_valid_datetime(self.processing_started_at):
+                raise ValueError(
+                    "processing_started_at must be a timezone-aware datetime"
+                )
+
+            self.processing_started_at = self.processing_started_at.astimezone(
+                timezone.utc
+            )
+
+        if self.status == PageExtractionStatus.PROCESSING:
+            if self.processing_started_at is None:
+                raise ValueError(
+                    "processing_started_at is required when status is processing"
+                )
+        elif self.processing_started_at is not None:
+            raise ValueError(
+                "processing_started_at must be None when page is not processing"
+            )

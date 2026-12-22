@@ -225,3 +225,4 @@ __marimo__/
 *.py[cod]
 data/*
 !data/.gitkeep
+src/extracted_text.txt
