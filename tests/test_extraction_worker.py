@@ -1,5 +1,6 @@
 
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 
@@ -61,9 +62,13 @@ def worker_setup(
     )
 
     def create_job_with_pages(page_count, page_overrides=None):
-        job = job_repository.create_or_get(
-            make_extraction_job(total_pages=page_count)
-        )
+        """Create a job owned by a run, with its page records.
+
+        Returns the claimed job; `job.run_token` is the run's fencing token.
+        """
+        job = job_repository.create_next_generation(make_extraction_job())
+        job = job_repository.claim_run(job.id, timedelta(minutes=30))
+        job = job_repository.set_total_pages(job.id, job.run_token, page_count)
 
         pages = []
 
@@ -95,7 +100,7 @@ def test_processes_all_pages_successfully(worker_setup):
     job, pages = create_job(page_count=5)
     document = FakeOpenedDocument(page_count=5)
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     assert result == WorkerResult(
         processed_pages=5,
@@ -134,7 +139,7 @@ def test_successful_extraction_preserves_empty_text(worker_setup):
         },
     )
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     page = repository.get_page_by_number(job.id, 1)
 
@@ -159,7 +164,7 @@ def test_retryable_failure_does_not_stop_later_pages(worker_setup):
         },
     )
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     assert result == WorkerResult(
         processed_pages=3,
@@ -196,7 +201,7 @@ def test_permanent_failure_does_not_stop_later_pages(worker_setup):
         },
     )
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     assert result == WorkerResult(
         processed_pages=3,
@@ -229,7 +234,7 @@ def test_multiple_failure_types_are_recorded_independently(worker_setup):
         },
     )
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     assert result == WorkerResult(
         processed_pages=4,
@@ -272,7 +277,7 @@ def test_skips_already_succeeded_pages(worker_setup):
 
     document = FakeOpenedDocument(page_count=3)
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     assert result == WorkerResult(
         processed_pages=2,
@@ -310,7 +315,7 @@ def test_skips_permanent_failure_and_needs_ocr_pages(worker_setup):
 
     document = FakeOpenedDocument(page_count=3)
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     assert result == WorkerResult(
         processed_pages=1,
@@ -354,7 +359,7 @@ def test_retryable_failure_can_be_reprocessed(worker_setup):
 
     document = FakeOpenedDocument(page_count=1)
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     page = repository.get_page_by_number(job.id, 1)
 
@@ -383,7 +388,7 @@ def test_stale_processing_page_is_recovered(worker_setup):
 
     document = FakeOpenedDocument(page_count=1)
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     page = repository.get_page_by_number(job.id, 1)
 
@@ -411,7 +416,7 @@ def test_recently_processing_page_is_skipped(worker_setup):
 
     document = FakeOpenedDocument(page_count=1)
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     page = repository.get_page_by_number(job.id, 1)
 
@@ -450,7 +455,7 @@ def test_unexpected_exception_propagates_and_page_remains_processing(
         RuntimeError,
         match="Unexpected programming error",
     ):
-        worker.process_pages(job.id, document)
+        worker.process_pages(job.id, document, job.run_token)
 
     page_1 = repository.get_page_by_number(job.id, 1)
     page_2 = repository.get_page_by_number(job.id, 2)
@@ -473,16 +478,16 @@ def test_persistence_failure_propagates_and_page_remains_processing(
     job, _ = create_job(page_count=1)
     document = FakeOpenedDocument(page_count=1)
 
-    def fake_update_page(page):
+    def fake_save_page_result(page, run_token):
         return False
 
-    monkeypatch.setattr(repository, "update_page", fake_update_page)
+    monkeypatch.setattr(repository, "save_page_result", fake_save_page_result)
 
     with pytest.raises(
         RuntimeError,
         match="Could not persist extraction result",
     ):
-        worker.process_pages(job.id, document)
+        worker.process_pages(job.id, document, job.run_token)
 
     page = repository.get_page_by_number(job.id, 1)
 
@@ -501,7 +506,7 @@ def test_empty_document_returns_zero_counts(worker_setup):
     job, _ = create_job(page_count=0)
     document = FakeOpenedDocument(page_count=0)
 
-    result = worker.process_pages(job.id, document)
+    result = worker.process_pages(job.id, document, job.run_token)
 
     assert result == WorkerResult(
         processed_pages=0,
@@ -524,7 +529,7 @@ def test_page_record_count_must_match_document(worker_setup):
         ValueError,
         match="Page records do not match",
     ):
-        worker.process_pages(job.id, document)
+        worker.process_pages(job.id, document, job.run_token)
 
     assert document.extracted_pages == []
 
@@ -535,7 +540,7 @@ def test_invalid_job_id_is_rejected(worker_setup):
     document = FakeOpenedDocument(page_count=0)
 
     with pytest.raises(TypeError, match="job_id must be a UUID"):
-        worker.process_pages("not-a-uuid", document)
+        worker.process_pages("not-a-uuid", document, uuid4())
 
 
 def test_invalid_recovery_timeout_type_is_rejected(
@@ -563,3 +568,148 @@ def test_non_positive_recovery_timeout_is_rejected(
 
     with pytest.raises(ValueError, match="recovery_timeout must be positive"):
         ExtractionWorker(repository, recovery_timeout=timeout)
+
+
+# ---------------------------------------------------------
+# Run ownership (fencing)
+# ---------------------------------------------------------
+
+from researchvault.extraction.exceptions import (  # noqa: E402
+    ExtractionFinalizedError,
+    StaleRunError,
+)
+
+
+class HookedDocument(FakeOpenedDocument):
+    """Runs a callback while a given page is being extracted."""
+
+    def __init__(self, page_count, hook_page, hook):
+        super().__init__(page_count)
+        self.hook_page = hook_page
+        self.hook = hook
+
+    def extract_page(self, page_number):
+        if page_number == self.hook_page:
+            self.hook()
+
+        return super().extract_page(page_number)
+
+
+@pytest.fixture
+def job_repository(extraction_db_path):
+    return ExtractionJobRepository(extraction_db_path)
+
+
+def take_over(job_repository, job):
+    """Expire the job's claim and give it to another run."""
+    return job_repository.claim_run(
+        job.id,
+        timedelta(minutes=30),
+        now=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+
+
+def test_invalid_run_token_is_rejected(worker_setup):
+    worker, _, create_job = worker_setup
+    job, _ = create_job(page_count=1)
+
+    with pytest.raises(TypeError, match="run_token must be a UUID"):
+        worker.process_pages(job.id, FakeOpenedDocument(page_count=1), str(job.run_token))
+
+
+def test_wrong_run_token_cannot_process_pages(worker_setup):
+    worker, repository, create_job = worker_setup
+    job, _ = create_job(page_count=2)
+    document = FakeOpenedDocument(page_count=2)
+
+    with pytest.raises(StaleRunError):
+        worker.process_pages(job.id, document, uuid4())
+
+    assert document.extracted_pages == []
+    assert repository.get_page_by_number(job.id, 1).status == PageExtractionStatus.PENDING
+
+
+def test_run_that_lost_its_claim_before_starting_does_not_skip_silently(
+    worker_setup, job_repository
+):
+    worker, repository, create_job = worker_setup
+    job, _ = create_job(page_count=2)
+    take_over(job_repository, job)
+    document = FakeOpenedDocument(page_count=2)
+
+    # A stale run must fail loudly, not report every page as "skipped".
+    with pytest.raises(StaleRunError):
+        worker.process_pages(job.id, document, job.run_token)
+
+    assert document.extracted_pages == []
+
+
+def test_stale_worker_cannot_persist_a_result_after_takeover(
+    worker_setup, job_repository
+):
+    worker, repository, create_job = worker_setup
+    job, _ = create_job(page_count=3)
+
+    document = HookedDocument(
+        page_count=3,
+        hook_page=1,
+        hook=lambda: take_over(job_repository, job),
+    )
+
+    with pytest.raises(StaleRunError):
+        worker.process_pages(job.id, document, job.run_token)
+
+    page_1 = repository.get_page_by_number(job.id, 1)
+    page_2 = repository.get_page_by_number(job.id, 2)
+
+    # The result of the stale worker was not written, and it did not continue.
+    assert page_1.status == PageExtractionStatus.PROCESSING
+    assert page_1.text is None
+    assert page_2.status == PageExtractionStatus.PENDING
+    assert document.extracted_pages == [1]
+
+
+def test_stale_worker_cannot_persist_a_page_failure_after_takeover(
+    worker_setup, job_repository
+):
+    worker, repository, create_job = worker_setup
+    job, _ = create_job(page_count=1)
+
+    def take_over_then_fail():
+        take_over(job_repository, job)
+        raise RetryableExtractionError("temporary glitch")
+
+    document = HookedDocument(page_count=1, hook_page=1, hook=take_over_then_fail)
+
+    with pytest.raises(StaleRunError):
+        worker.process_pages(job.id, document, job.run_token)
+
+    page = repository.get_page_by_number(job.id, 1)
+    assert page.status == PageExtractionStatus.PROCESSING
+    assert page.error_type is None
+
+
+def test_new_owner_can_process_pages_after_takeover(worker_setup, job_repository):
+    worker, repository, create_job = worker_setup
+    job, _ = create_job(page_count=2)
+    new_owner = take_over(job_repository, job)
+    document = FakeOpenedDocument(page_count=2)
+
+    result = worker.process_pages(job.id, document, new_owner.run_token)
+
+    assert result.succeeded_pages == 2
+
+
+def test_worker_cannot_process_a_finalized_job(worker_setup, job_repository):
+    worker, repository, create_job = worker_setup
+    job, _ = create_job(page_count=1)
+    worker.process_pages(job.id, FakeOpenedDocument(page_count=1), job.run_token)
+    job_repository.finalize_run(job.id, job.run_token)
+
+    document = FakeOpenedDocument(page_count=1)
+
+    with pytest.raises(ExtractionFinalizedError):
+        worker.process_pages(job.id, document, job.run_token)
+
+    assert document.extracted_pages == []
+    assert repository.get_page_by_number(job.id, 1).status == PageExtractionStatus.SUCCEEDED

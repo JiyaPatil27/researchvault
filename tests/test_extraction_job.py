@@ -108,3 +108,112 @@ def test_non_json_config_values_rejected_by_normalizer():
 def test_non_mapping_config_rejected_by_normalizer():
     with pytest.raises(ValueError):
         normalize_extraction_config(["not", "a", "mapping"])
+
+
+# ---------------------------------------------------------
+# Generation, run ownership and finalization
+# ---------------------------------------------------------
+
+def test_new_job_defaults_to_generation_one_and_is_unfinalized():
+    job = make_job()
+
+    assert job.generation == 1
+    assert job.run_token is None
+    assert job.run_claimed_at is None
+    assert job.finalized_at is None
+    assert job.finalization_reason is None
+    assert job.is_finalized is False
+
+
+@pytest.mark.parametrize("value", [1, 2, 50])
+def test_valid_generation(value):
+    assert make_job(generation=value).generation == value
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.0, "1", True, None])
+def test_invalid_generation_rejected(value):
+    with pytest.raises(ValueError):
+        make_job(generation=value)
+
+
+def test_run_token_and_claim_time_must_be_set_together():
+    with pytest.raises(ValueError, match="set together"):
+        make_job(run_token=uuid.uuid4())
+
+    with pytest.raises(ValueError, match="set together"):
+        make_job(run_claimed_at=TIME)
+
+
+def test_run_token_must_be_a_uuid():
+    with pytest.raises(ValueError, match="run token"):
+        make_job(run_token="not-a-uuid", run_claimed_at=TIME)
+
+
+def test_run_claim_time_is_normalized_to_utc():
+    job = make_job(run_token=uuid.uuid4(), run_claimed_at=TIME)
+
+    assert job.run_claimed_at == TIME.astimezone(timezone.utc)
+    assert job.run_claimed_at.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize("field", ["run_claimed_at", "finalized_at"])
+def test_naive_run_and_finalization_times_rejected(field):
+    extra = {"run_token": uuid.uuid4()} if field == "run_claimed_at" else {}
+
+    with pytest.raises(ValueError):
+        make_job(
+            status=ExtractionJobStatus.COMPLETED,
+            **extra,
+            **{field: datetime(2026, 11, 29, 10, 30)},
+        )
+
+
+def test_finalized_job_is_reported_as_finalized():
+    job = make_job(status=ExtractionJobStatus.COMPLETED, finalized_at=TIME)
+
+    assert job.is_finalized is True
+    assert job.finalized_at == TIME.astimezone(timezone.utc)
+
+
+def test_finalization_reason_requires_finalized_job():
+    with pytest.raises(ValueError, match="requires a finalized job"):
+        make_job(finalization_reason="Gave up retrying")
+
+
+@pytest.mark.parametrize("reason", ["", "   ", 5])
+def test_blank_finalization_reason_rejected(reason):
+    with pytest.raises(ValueError):
+        make_job(
+            status=ExtractionJobStatus.COMPLETED,
+            finalized_at=TIME,
+            finalization_reason=reason,
+        )
+
+
+@pytest.mark.parametrize(
+    "status",
+    [ExtractionJobStatus.PENDING, ExtractionJobStatus.PROCESSING],
+)
+def test_finalized_job_must_be_completed_or_failed(status):
+    with pytest.raises(ValueError, match="completed or failed"):
+        make_job(status=status, finalized_at=TIME)
+
+
+def test_finalized_job_cannot_be_owned_by_a_run():
+    with pytest.raises(ValueError, match="cannot be owned"):
+        make_job(
+            status=ExtractionJobStatus.COMPLETED,
+            finalized_at=TIME,
+            run_token=uuid.uuid4(),
+            run_claimed_at=TIME,
+        )
+
+
+def test_failed_job_can_be_finalized_with_a_reason():
+    job = make_job(
+        status=ExtractionJobStatus.FAILED,
+        finalized_at=TIME,
+        finalization_reason="Document is corrupt",
+    )
+
+    assert job.finalization_reason == "Document is corrupt"

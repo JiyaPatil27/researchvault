@@ -5,6 +5,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from researchvault.database.migrations import apply_migrations
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3] #access 3rd parent directory (src)
 PARENT_DIRECTORY = Path(__file__).resolve().parents[0]
 
@@ -62,8 +64,11 @@ def initialize_database(
         schema_sql = file.read()
 
     try:
+        # Upgrade databases created by an older schema first: schema.sql only
+        # creates what is missing and cannot alter an existing table.
+        apply_migrations(connection)
         connection.executescript(schema_sql)
-    finally:    
+    finally:
         connection.close()
 
 

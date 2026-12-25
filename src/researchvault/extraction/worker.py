@@ -30,16 +30,30 @@ class ExtractionWorker :
         self.recovery_timeout = recovery_timeout
 
 
-    def process_pages(self, job_id : uuid.UUID, document: OpenedDocument,) -> WorkerResult:
+    def process_pages(
+        self,
+        job_id : uuid.UUID,
+        document: OpenedDocument,
+        run_token : uuid.UUID,
+    ) -> WorkerResult:
         """
         Process all eligible pages belonging to an extraction job.
 
+        `run_token` is the fencing token of the run that owns the job. Every
+        page claim and every persisted result is checked against it, so a
+        worker whose claim expired and was taken over by another run cannot
+        write anything: it fails with StaleRunError at its next page.
+
         Page-level failures are recorded and do not stop the job.
-        Unexpected exceptions are allowed to propagate.
+        Unexpected exceptions (including StaleRunError) are allowed to
+        propagate.
 
         """
         if not isinstance(job_id, uuid.UUID):
             raise TypeError("job_id must be a UUID")
+
+        if not isinstance(run_token, uuid.UUID):
+            raise TypeError("run_token must be a UUID")
 
         pages = self.page_repository.get_pages_by_job_id(job_id)
 
@@ -66,6 +80,7 @@ class ExtractionWorker :
                 self.page_repository.claim_page_for_processing(
                     page_id=page.id,
                     recovery_timeout=self.recovery_timeout,
+                    run_token=run_token,
                 )
             )
             if claimed_page is None :
@@ -96,7 +111,7 @@ class ExtractionWorker :
                     updated_at=datetime.now(timezone.utc),
                 )
 
-                self._persist_page(failed_page)
+                self._persist_page(failed_page, run_token)
                 retryable_failures += 1
 
             except PermanentExtractionError as exc:
@@ -111,7 +126,7 @@ class ExtractionWorker :
                     updated_at=datetime.now(timezone.utc),
                 )
 
-                self._persist_page(failed_page)
+                self._persist_page(failed_page, run_token)
                 permanent_failures += 1
 
             else:
@@ -126,7 +141,7 @@ class ExtractionWorker :
                     updated_at=datetime.now(timezone.utc),
                 )
 
-                self._persist_page(successful_page)
+                self._persist_page(successful_page, run_token)
                 succeeded_pages += 1
         
         return WorkerResult(
@@ -137,8 +152,8 @@ class ExtractionWorker :
             skipped_pages=skipped_pages,
         )
         
-    def _persist_page(self, page : PageExtraction) -> None:
-        updated = self.page_repository.update_page(page)
+    def _persist_page(self, page : PageExtraction, run_token : uuid.UUID) -> None:
+        updated = self.page_repository.save_page_result(page, run_token)
 
         if not updated:
             raise RuntimeError(
